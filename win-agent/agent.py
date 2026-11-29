@@ -654,6 +654,94 @@ def launch_browser_url(url):
         except Exception:
             return False
 
+# ==================== BATCH SCRIPTS RUNNER ====================
+BATCH_SCRIPTS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'batch_scripts.json')
+
+def load_batch_scripts():
+    if not os.path.exists(BATCH_SCRIPTS_FILE):
+        sample = [
+            {
+                'id': 'batch_1',
+                'title': 'Push All Projects',
+                'path': r'F:\DOTNET\New folder\push-all.bat',
+                'created_at': time.time(),
+                'last_run': None,
+                'last_status': None
+            }
+        ]
+        save_batch_scripts(sample)
+        return sample
+    try:
+        with open(BATCH_SCRIPTS_FILE, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+            return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+def save_batch_scripts(scripts):
+    try:
+        with open(BATCH_SCRIPTS_FILE, 'w', encoding='utf-8') as f:
+            json.dump(scripts, f, ensure_ascii=False, indent=2)
+        return True
+    except Exception:
+        return False
+
+def execute_batch_script(script_path, timeout=60):
+    if not os.path.exists(script_path):
+        return {
+            'ok': False,
+            'exit_code': -1,
+            'output': f'فایل در مسیر مشخص شده یافت نشد: {script_path}',
+            'duration_ms': 0
+        }
+    work_dir = os.path.dirname(script_path) or None
+    t0 = time.time()
+    try:
+        cmd = ['cmd.exe', '/c', script_path]
+        kwargs = {
+            'capture_output': True,
+            'text': True,
+            'errors': 'replace',
+            'timeout': timeout,
+            'encoding': 'utf-8',
+            'cwd': work_dir,
+            'input': '\n\n'  # Send newlines so interactive prompts (set /p) don't block
+        }
+        if sys.platform == 'win32':
+            kwargs['creationflags'] = subprocess.CREATE_NO_WINDOW
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = subprocess.SW_HIDE
+            kwargs['startupinfo'] = startupinfo
+
+        res = subprocess.run(cmd, **kwargs)
+        dur = int((time.time() - t0) * 1000)
+        out = (res.stdout or '') + (('\n' + res.stderr) if res.stderr else '')
+        if not out.strip():
+            out = 'اسکریپت با موفقیت بدون خروجی متنی اجرا شد.'
+        return {
+            'ok': res.returncode == 0,
+            'exit_code': res.returncode,
+            'output': out.strip(),
+            'duration_ms': dur
+        }
+    except subprocess.TimeoutExpired:
+        return {
+            'ok': False,
+            'exit_code': -2,
+            'output': f'اجرای فایل به دلیل طولانی شدن (بیش از {timeout} ثانیه) متوقف شد.',
+            'duration_ms': int((time.time() - t0) * 1000)
+        }
+    except Exception as e:
+        return {
+            'ok': False,
+            'exit_code': -3,
+            'output': f'خطا در اجرای اسکریپت: {str(e)}',
+            'duration_ms': int((time.time() - t0) * 1000)
+        }
+
+
+
 # ==================== HTTP SERVER HANDLER ====================
 
 class WindowsAgentHandler(http.server.BaseHTTPRequestHandler):
@@ -793,6 +881,15 @@ class WindowsAgentHandler(http.server.BaseHTTPRequestHandler):
             target_url = query.get('url', [''])[0].strip()
             ok = launch_browser_url(target_url)
             self._send_json(200 if ok else 400, {'ok': ok, 'url': target_url})
+
+        # ==================== BATCH SCRIPTS API ====================
+        elif path in ['/api/batch-scripts', '/api/scripts']:
+            scripts = load_batch_scripts()
+            self._send_json(200, {
+                'ok': True,
+                'count': len(scripts),
+                'scripts': scripts
+            })
 
         # ==================== GOOGLE OAUTH & DRIVE SYNC ====================
         elif path in ['/api/auth/google/url']:
@@ -934,6 +1031,85 @@ class WindowsAgentHandler(http.server.BaseHTTPRequestHandler):
             target_url = data.get('url', '').strip()
             ok = launch_browser_url(target_url)
             self._send_json(200 if ok else 400, {'ok': ok, 'url': target_url})
+
+        # ==================== BATCH SCRIPTS ACTIONS ====================
+        elif path in ['/api/batch-scripts/save', '/api/batch-scripts/upsert']:
+            title = data.get('title', '').strip()
+            script_path = data.get('path', '').strip()
+            script_id = data.get('id', '').strip()
+            if not title or not script_path:
+                self._send_json(400, {'ok': False, 'error': 'نام و مسیر فایل بت الزامی است.'})
+                return
+            scripts = load_batch_scripts()
+            if script_id:
+                found = False
+                for s in scripts:
+                    if s.get('id') == script_id:
+                        s['title'] = title
+                        s['path'] = script_path
+                        s['updated_at'] = time.time()
+                        found = True
+                        break
+                if not found:
+                    scripts.append({
+                        'id': script_id,
+                        'title': title,
+                        'path': script_path,
+                        'created_at': time.time(),
+                        'last_run': None,
+                        'last_status': None
+                    })
+            else:
+                new_id = f'batch_{int(time.time() * 1000)}'
+                scripts.append({
+                    'id': new_id,
+                    'title': title,
+                    'path': script_path,
+                    'created_at': time.time(),
+                    'last_run': None,
+                    'last_status': None
+                })
+            save_batch_scripts(scripts)
+            self._send_json(200, {'ok': True, 'scripts': scripts})
+
+        elif path in ['/api/batch-scripts/delete']:
+            script_id = data.get('id', '').strip()
+            if not script_id:
+                self._send_json(400, {'ok': False, 'error': 'شناسه آیتم الزامی است.'})
+                return
+            scripts = load_batch_scripts()
+            scripts = [s for s in scripts if s.get('id') != script_id]
+            save_batch_scripts(scripts)
+            self._send_json(200, {'ok': True, 'scripts': scripts})
+
+        elif path in ['/api/batch-scripts/run', '/api/batch-scripts/execute']:
+            script_path = data.get('path', '').strip()
+            script_id = data.get('id', '').strip()
+            scripts = load_batch_scripts()
+            target_item = None
+            if script_id:
+                for s in scripts:
+                    if s.get('id') == script_id:
+                        target_item = s
+                        if not script_path:
+                            script_path = s.get('path', '')
+                        break
+            if not script_path and target_item:
+                script_path = target_item.get('path', '')
+            if not script_path:
+                self._send_json(400, {'ok': False, 'error': 'مسیر فایل بت مشخص نشده است.'})
+                return
+            res = execute_batch_script(script_path)
+            if target_item:
+                target_item['last_run'] = time.time()
+                target_item['last_status'] = 'success' if res['ok'] else 'failed'
+                target_item['last_duration_ms'] = res.get('duration_ms', 0)
+                save_batch_scripts(scripts)
+            self._send_json(200 if res['ok'] else 400, {
+                'ok': res['ok'],
+                'result': res,
+                'scripts': scripts
+            })
 
         elif path in ['/api/auth/google/logout']:
             ok = google_sync.logout() if google_sync else True

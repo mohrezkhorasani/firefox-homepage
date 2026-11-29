@@ -399,5 +399,64 @@ export async function downloadBackupFromGoogleDrive() {
   return data;
 }
 
+// ==================== BATCH SCRIPTS RUNNER ====================
+export async function fetchBatchScripts() {
+  const port = await findActiveAgentPort();
+  if (!port) throw new Error('سرویس پس‌زمینه پایتون در دسترس نیست.');
+  const res = await fetch(`http://127.0.0.1:${port}/api/batch-scripts`, {
+    signal: AbortSignal.timeout(4000)
+  });
+  if (!res.ok) {
+    throw new Error(`خطا در دریافت لیست اسکریپت‌ها (HTTP ${res.status})`);
+  }
+  return await res.json();
+}
+
+export async function saveBatchScript({ id, title, path }) {
+  const port = await findActiveAgentPort();
+  if (!port) throw new Error('سرویس پس‌زمینه پایتون در دسترس نیست.');
+  const res = await fetch(`http://127.0.0.1:${port}/api/batch-scripts/save`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, title, path }),
+    signal: AbortSignal.timeout(5000)
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'خطا در ذخیره اسکریپت');
+  }
+  return data;
+}
+
+export async function deleteBatchScript(id) {
+  const port = await findActiveAgentPort();
+  if (!port) throw new Error('سرویس پس‌زمینه پایتون در دسترس نیست.');
+  const res = await fetch(`http://127.0.0.1:${port}/api/batch-scripts/delete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id }),
+    signal: AbortSignal.timeout(5000)
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'خطا در حذف اسکریپت');
+  }
+  return data;
+}
+
+export async function runBatchScript({ id, path }) {
+  const port = await findActiveAgentPort();
+  if (!port) throw new Error('سرویس پس‌زمینه پایتون در دسترس نیست.');
+  const res = await fetch(`http://127.0.0.1:${port}/api/batch-scripts/run`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, path }),
+    signal: AbortSignal.timeout(70000) // 70s timeout for batch execution
+  });
+  const data = await res.json();
+  return data;
+}
+
+
 
 
